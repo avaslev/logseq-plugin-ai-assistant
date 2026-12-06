@@ -19,6 +19,14 @@ export interface HistoryNode {
   children?: unknown;
 }
 
+export type ChatRole = "user" | "assistant" | "system";
+
+export interface ChatEntry {
+  uuid: string;
+  role: ChatRole;
+  content: string;
+}
+
 export function sanitizeSessionSlug(text: string): string {
   return text
     .replace(/[^0-9A-Za-zА-Яа-яЁё\s_-]/g, " ")
@@ -116,6 +124,25 @@ const SERVICE_BLOCK_TEXTS = [
   COMPRESSING_TEXT,
 ];
 
+// Statuses that are overwritten while a request is running. They should never
+// be shown as historical chat messages.
+const TRANSIENT_PREFIXES = ["💭", "🔧", "↩️", "⏳"];
+
+export function isTransientStatus(content: string): boolean {
+  if (content === THINKING_TEXT || content === COMPRESSING_TEXT) return true;
+  return TRANSIENT_PREFIXES.some((prefix) => content.startsWith(prefix));
+}
+
+function isFinalSystemMessage(content: string): boolean {
+  return (
+    content === EMPTY_REPLY_TEXT ||
+    content === TOOL_REPLY_TEXT ||
+    content === CANCELLED_TEXT ||
+    content.startsWith(ERROR_PREFIX) ||
+    content.startsWith("⏹")
+  );
+}
+
 function isServiceBlock(content: string): boolean {
   if (SERVICE_BLOCK_TEXTS.includes(content)) return true;
   return SERVICE_BLOCK_PREFIXES.some((prefix) =>
@@ -149,6 +176,56 @@ export function historyFromTree(tree: HistoryNode[], max = 30): ChatMessage[] {
     messages.push({ role: assistant ? "assistant" : "user", content: full });
   }
   return messages.slice(-max);
+}
+
+// Turns the raw content of one assistant block into a panel entry.
+export function chatEntryFromText(uuid: string, raw: string): ChatEntry {
+  const content = stripAssistantMarker(raw).trim();
+  return {
+    uuid,
+    role: isFinalSystemMessage(content) ? "system" : "assistant",
+    content,
+  };
+}
+
+// Panel view of a session: real messages with block UUIDs for React keys.
+// Unlike historyFromTree it keeps final service texts (done/stopped/error),
+// because they are meaningful for the person reading the chat.
+export function chatEntriesFromTree(tree: HistoryNode[]): ChatEntry[] {
+  const entries: ChatEntry[] = [];
+  for (const node of tree ?? []) {
+    const raw = String(node.content ?? "").trim();
+    if (!raw || isSessionMeta(raw) || isTransientStatus(raw)) continue;
+    const uuid = String(node.uuid ?? `entry-${entries.length}`);
+    if (isFinalSystemMessage(raw)) {
+      entries.push({
+        uuid,
+        role: "system",
+        content: stripAssistantMarker(raw).trim(),
+      });
+      continue;
+    }
+    const assistant = isAssistantContent(raw);
+    const content = stripAssistantMarker(raw).trim();
+    if (!content) continue;
+    const childTexts = (Array.isArray(node.children)
+      ? (node.children as HistoryNode[])
+      : []
+    )
+      .map((child) =>
+        stripAssistantMarker(String(child.content ?? "").trim())
+      )
+      .filter((text) => text.length > 0 && !isTransientStatus(text));
+    const full = childTexts.length
+      ? [content, ...childTexts].join("\n")
+      : content;
+    entries.push({
+      uuid,
+      role: assistant ? "assistant" : "user",
+      content: full,
+    });
+  }
+  return entries;
 }
 
 // Drops the oldest messages until the token estimate fits the budget. The

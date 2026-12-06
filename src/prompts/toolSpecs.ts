@@ -391,7 +391,7 @@ export function getWriteToolSpecs(): ToolSpec[] {
             shapes: {
               type: "array",
               description:
-                "Each shape: {type: rectangle|ellipse|text|arrow, x, y, text?, width?, height?, color?, background?}. text shapes need text (may contain \\n); arrows go from (x,y) to (x2,y2) and need x2,y2. Defaults: rectangle 160x80 at (100,100), ellipse 160x90, color #1e1e1e, background transparent.",
+                "Each shape: {type: rectangle|ellipse|text|arrow, x, y, text?, width?, height?, color?, background?, id?}. text shapes need text (may contain \\n); arrows go from (x,y) to (x2,y2) and need x2,y2. Give shapes an id and arrows from/to (those shape ids) so arrows stay attached when shapes are moved; arrow endpoints on or near a shape bind automatically too. Defaults: rectangle 160x80 at (100,100), ellipse 160x90, color #1e1e1e, background transparent.",
               items: {
                 type: "object",
                 properties: {
@@ -414,11 +414,86 @@ export function getWriteToolSpecs(): ToolSpec[] {
                     type: "string",
                     description: "Fill color, e.g. #ffd43b or transparent",
                   },
+                  id: {
+                    type: "string",
+                    description: "Shape id to reference from arrows (from/to)",
+                  },
+                  from: {
+                    type: "string",
+                    description: "Arrow start: id of the shape it leaves",
+                  },
+                  to: {
+                    type: "string",
+                    description: "Arrow end: id of the shape it points to",
+                  },
                 },
               },
             },
           },
           required: ["shapes"],
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "read_drawing",
+        description:
+          "Read an Excalidraw drawing (draws/<name>.excalidraw, usually referenced on a page as [[...]]): element ids, types, coordinates, text, colors and arrow bindings. Always read it before editing.",
+        parameters: {
+          type: "object",
+          properties: {
+            path: {
+              type: "string",
+              description:
+                "Drawing path or name, e.g. draws/ai-drawing-2026-01-01-10-00-00.excalidraw",
+            },
+          },
+          required: ["path"],
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "edit_drawing",
+        description:
+          "Edit an existing Excalidraw drawing in place. updates merge by element id (get ids from read_drawing); arrows keep their bindings and re-attach to moved shapes automatically, from/to rebinds an arrow. additions are new shapes (same format as create_drawing). remove_ids deletes elements. Elements not mentioned stay unchanged.",
+        parameters: {
+          type: "object",
+          properties: {
+            path: {
+              type: "string",
+              description:
+                "Drawing path or name, e.g. draws/ai-drawing-2026-01-01-10-00-00.excalidraw",
+            },
+            updates: {
+              type: "array",
+              description:
+                "Element patches merged by id: {id, x?, y?, x2?, y2? (arrow end), width?, height?, text?, color?, background?, from?, to?}",
+              items: {
+                type: "object",
+                properties: {
+                  id: {
+                    type: "string",
+                    description: "Element id from read_drawing",
+                  },
+                },
+                required: ["id"],
+              },
+            },
+            additions: {
+              type: "array",
+              description:
+                "New shapes, same format as create_drawing shapes; may use from/to with existing ids",
+            },
+            remove_ids: {
+              type: "array",
+              description: "Element ids to delete",
+              items: { type: "string" },
+            },
+          },
+          required: ["path"],
         },
       },
     },

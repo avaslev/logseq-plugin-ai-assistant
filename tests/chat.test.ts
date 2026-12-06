@@ -243,7 +243,7 @@ describe("executeSlashCommand", () => {
     );
   });
 
-  it("removes the session immediately and clears the sidebar", async () => {
+  it("removes the session immediately", async () => {
     syncCurrentSession("ai_assistant/20261105_test");
     logseqMock.Editor.getPage.mockResolvedValue(null);
     await executeSlashCommand("remove", "m");
@@ -251,9 +251,6 @@ describe("executeSlashCommand", () => {
       "ai_assistant/20261105_test"
     );
     expect(getCurrentSessionPage()).toBeNull();
-    expect(logseqMock.App.clearRightSidebarBlocks).toHaveBeenCalledWith({
-      close: false,
-    });
     syncCurrentSession(null);
   });
 
@@ -265,9 +262,6 @@ describe("executeSlashCommand", () => {
     });
     await executeSlashCommand("remove", "m");
     expect(logseqMock.Editor.deletePage).toHaveBeenCalledTimes(1);
-    expect(logseqMock.App.clearRightSidebarBlocks).toHaveBeenCalledWith({
-      close: false,
-    });
     expect(getCurrentSessionPage()).toBeNull();
     expect(warnSpy).toHaveBeenCalled();
     warnSpy.mockRestore();

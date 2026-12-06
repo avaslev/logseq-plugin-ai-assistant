@@ -19,8 +19,11 @@ import {
   stripAssistantMarker,
   toSingleBlockContent,
   trimHistoryToBudget,
+  chatEntryFromText,
   type HistoryNode,
 } from "./format";
+import { emitAssistantEvent } from "./events";
+import { SESSION_NAMESPACE } from "./constants";
 import {
   ASSISTANT_INFO_PREFIX,
   CANCELLED_TEXT,
@@ -68,11 +71,9 @@ import {
   parseMcpServers,
 } from "./mcp";
 import { getSettings } from "./settings";
+import { clearContentInset } from "./panel";
 
-export const SESSION_NAMESPACE = "ai_assistant";
-
-export const BAR_HEIGHT = 48;
-export const SIDEBAR_DEFAULT_WIDTH = 360;
+export { SESSION_NAMESPACE };
 
 const MAX_HISTORY_BLOCKS_FALLBACK = 30;
 const CONTEXT_RETRY_ATTEMPTS = 3;
@@ -273,22 +274,6 @@ export function getSentMessages(pageName: string): Promise<string[]> {
   })();
 }
 
-export function detectOpenSessionPage(): string | null {
-  try {
-    const sidebar = window.parent.document.getElementById("right-sidebar");
-    if (!sidebar) return null;
-    let found: string | null = null;
-    sidebar.querySelectorAll("*").forEach((el) => {
-      if (found || el.childElementCount > 0) return;
-      const text = (el.textContent ?? "").trim();
-      if (text.startsWith(`${SESSION_NAMESPACE}/`)) found = text;
-    });
-    return found;
-  } catch {
-    return null;
-  }
-}
-
 export async function createSessionFromMessage(
   content: string,
   model: string
@@ -307,6 +292,7 @@ export async function createSessionFromMessage(
     { redirect: false, createFirstBlock: false }
   );
   currentSessionPage = name;
+  emitAssistantEvent({ type: "session", page: name });
 
   await logseq.Editor.appendBlockInPage(
     name,
@@ -314,26 +300,6 @@ export async function createSessionFromMessage(
   );
 
   return name;
-}
-
-export async function openCurrentSessionInSidebar(): Promise<void> {
-  if (!currentSessionPage) return;
-  const page = await logseq.Editor.getPage(currentSessionPage);
-  if (page) logseq.Editor.openInRightSidebar(page.uuid);
-}
-
-export async function openSessionsPage(): Promise<void> {
-  let page = await logseq.Editor.getPage(SESSION_NAMESPACE);
-  if (!page) {
-    page = await logseq.Editor.createPage(
-      SESSION_NAMESPACE,
-      {},
-      { redirect: false, createFirstBlock: false }
-    );
-  }
-  if (page) {
-    logseq.App.pushState("page", { name: page.name });
-  }
 }
 
 export async function getSessionModel(
@@ -479,13 +445,8 @@ async function removeSession(): Promise<void> {
   }
 
   if (currentSessionPage === pageName) currentSessionPage = null;
-  try {
-    // Drop the stale session page from the right sidebar; the assistant
-    // panel itself is re-shown by the visibility loop right after.
-    logseq.App.clearRightSidebarBlocks({ close: false });
-  } catch {
-    // sidebar cleanup is cosmetic
-  }
+  emitAssistantEvent({ type: "session", page: null });
+  emitAssistantEvent({ type: "history-changed", page: null });
   assistantInfo(`Session removed: ${pageName}`);
 }
 
@@ -508,6 +469,14 @@ async function compressSession(model: string): Promise<void> {
       COMPRESSING_TEXT
     );
     statusUuid = status ? String((status as { uuid?: unknown }).uuid ?? "") : null;
+    if (statusUuid) {
+      emitAssistantEvent({
+        type: "stream",
+        page: pageName,
+        uuid: statusUuid,
+        text: COMPRESSING_TEXT,
+      });
+    }
 
     const tree =
       ((await logseq.Editor.getPageBlocksTree(
@@ -516,6 +485,7 @@ async function compressSession(model: string): Promise<void> {
     const history = historyFromTree(tree, 1_000_000);
     if (history.length === 0) {
       if (statusUuid) await logseq.Editor.removeBlock(statusUuid);
+      emitAssistantEvent({ type: "history-changed", page: pageName });
       assistantInfo("Nothing to compress: the session has no messages");
       return;
     }
@@ -566,6 +536,7 @@ async function compressSession(model: string): Promise<void> {
       markAssistantContent(summary)
     );
     await refreshAnswerBlockRender();
+    emitAssistantEvent({ type: "history-changed", page: pageName });
     assistantInfo(`Session compressed: ${removed} blocks → 1 summary block`);
   } catch (err) {
     const aborted = signal.aborted;
@@ -573,11 +544,17 @@ async function compressSession(model: string): Promise<void> {
     if (statusUuid) {
       try {
         await logseq.Editor.updateBlock(statusUuid, stop.text);
+        emitAssistantEvent({
+          type: "stream-final",
+          page: pageName,
+          entry: chatEntryFromText(statusUuid, stop.text),
+        });
       } catch {
         // status block disappeared; skip the mark
       }
     }
     await refreshAnswerBlockRender();
+    emitAssistantEvent({ type: "history-changed", page: pageName });
     if (!aborted) {
       assistantInfo(`Compression failed: ${stop.text}`);
     }
@@ -636,33 +613,6 @@ export async function persistSessionModel(
   await logseq.Editor.upsertBlockProperty(meta.uuid, "model", model);
 }
 
-export function applyFallbackGeometry(): void {
-  logseq.setMainUIInlineStyle({
-    position: "fixed",
-    zIndex: 9,
-    left: `${Math.max(window.innerWidth - SIDEBAR_DEFAULT_WIDTH, 0)}px`,
-    width: `${SIDEBAR_DEFAULT_WIDTH}px`,
-    top: `${window.innerHeight - BAR_HEIGHT}px`,
-    height: `${BAR_HEIGHT}px`,
-  });
-}
-
-export function applyFormGeometry(
-  left: number,
-  width: number,
-  height: number,
-  parentHeight: number
-): void {
-  logseq.setMainUIInlineStyle({
-    position: "fixed",
-    zIndex: 9,
-    left: `${left}px`,
-    width: `${width}px`,
-    top: `${Math.max(parentHeight - height, 0)}px`,
-    height: `${height}px`,
-  });
-}
-
 async function routeTool(
   call: ToolCall,
   signal?: AbortSignal
@@ -691,17 +641,6 @@ async function routeTool(
   );
   if (!server) return `Unknown MCP server: ${route.server}`;
   return callMcpTool(server, route.tool, call.function.arguments, { signal });
-}
-
-function scrollChatIntoView(): void {
-  try {
-    const scroller = window.parent.document.querySelector(
-      ".sidebar-item-list"
-    );
-    if (scroller) scroller.scrollTop = scroller.scrollHeight;
-  } catch {
-    return;
-  }
 }
 
 export function cancelGeneration(): void {
@@ -757,11 +696,7 @@ export async function refreshAnswerBlockRender(): Promise<void> {
 }
 
 export function cleanupAssistantUi(): void {
-  try {
-    window.parent.document.body.classList.remove("ai-assistant-bar-shown");
-  } catch {
-    console.warn("[ai-assistant] unable to clear parent UI flag");
-  }
+  clearContentInset();
   try {
     const frame = window.frameElement as HTMLIFrameElement | null;
     if (frame) {
@@ -788,6 +723,7 @@ export async function sendMessage(
   const signal = controller.signal;
   let thinkingBlock: { uuid: string } | null = null;
   let blockMissing = false;
+  let activePage: string | null = null;
   let unsubscribeConfirm: (() => void) | null = null;
   setSendState({
     phase: "running",
@@ -801,15 +737,29 @@ export async function sendMessage(
     if (!page) {
       page = await createSessionFromMessage(content, model);
       signal.throwIfAborted();
-      await openCurrentSessionInSidebar();
-      signal.throwIfAborted();
     }
+    activePage = page;
 
-    await logseq.Editor.appendBlockInPage(page, content);
-    scrollChatIntoView();
+    const userBlock = await logseq.Editor.appendBlockInPage(page, content);
+    emitAssistantEvent({
+      type: "message",
+      page,
+      entry: {
+        uuid: String(userBlock?.uuid ?? `${page}#user-${Date.now()}`),
+        role: "user",
+        content,
+      },
+    });
 
     thinkingBlock = await logseq.Editor.appendBlockInPage(page, THINKING_TEXT);
-    scrollChatIntoView();
+    if (thinkingBlock) {
+      emitAssistantEvent({
+        type: "stream",
+        page,
+        uuid: String(thinkingBlock.uuid),
+        text: THINKING_TEXT,
+      });
+    }
 
     const settings = getSettings();
     let tree: HistoryNode[] = [];
@@ -916,6 +866,12 @@ export async function sendMessage(
       lastUpdate = now;
       const normalized = toSingleBlockContent(contentAccum);
       if (!normalized) return;
+      emitAssistantEvent({
+        type: "stream",
+        page,
+        uuid: String(thinkingBlock.uuid),
+        text: normalized,
+      });
       void logseq.Editor.updateBlock(thinkingBlock.uuid, normalized).catch(
         () => {
           blockMissing = true;
@@ -929,6 +885,12 @@ export async function sendMessage(
     const setStatus = (text: string): void => {
       if (!thinkingBlock || blockMissing) return;
       lastUpdate = 0;
+      emitAssistantEvent({
+        type: "stream",
+        page,
+        uuid: String(thinkingBlock.uuid),
+        text,
+      });
       void logseq.Editor.updateBlock(thinkingBlock.uuid, text).catch(() => {
         blockMissing = true;
         console.warn(
@@ -1062,16 +1024,19 @@ export async function sendMessage(
     });
     if (!replyText) {
       if (thinkingBlock && !blockMissing) {
+        const emptyText = loop.messages.some((message) => message.role === "tool")
+          ? TOOL_REPLY_TEXT
+          : EMPTY_REPLY_TEXT;
         try {
-          await logseq.Editor.updateBlock(
-            thinkingBlock.uuid,
-            loop.messages.some((message) => message.role === "tool")
-              ? TOOL_REPLY_TEXT
-              : EMPTY_REPLY_TEXT
-          );
+          await logseq.Editor.updateBlock(thinkingBlock.uuid, emptyText);
         } catch {
           // answer block disappeared; nothing meaningful to write
         }
+        emitAssistantEvent({
+          type: "stream-final",
+          page,
+          entry: chatEntryFromText(String(thinkingBlock.uuid), emptyText),
+        });
       }
       await refreshAnswerBlockRender();
       return;
@@ -1103,7 +1068,14 @@ export async function sendMessage(
         continuation: { page, blockUuid: replyBlockUuid, model },
       });
     }
-    scrollChatIntoView();
+    const finalUuid =
+      replyBlockUuid ??
+      (thinkingBlock ? String(thinkingBlock.uuid) : `${page}#reply-${Date.now()}`);
+    emitAssistantEvent({
+      type: "stream-final",
+      page,
+      entry: chatEntryFromText(finalUuid, replyText),
+    });
     await refreshAnswerBlockRender();
   } catch (err) {
     const aborted = signal.aborted;
@@ -1111,6 +1083,13 @@ export async function sendMessage(
     if (thinkingBlock && !blockMissing) {
       try {
         await logseq.Editor.updateBlock(thinkingBlock.uuid, stop.text);
+        if (activePage) {
+          emitAssistantEvent({
+            type: "stream-final",
+            page: activePage,
+            entry: chatEntryFromText(String(thinkingBlock.uuid), stop.text),
+          });
+        }
       } catch {
         // answer block disappeared; skip the status mark
       }
@@ -1218,6 +1197,11 @@ export async function continueGeneration(): Promise<void> {
           toSingleBlockContent([existing, extra].filter(Boolean).join("\n"))
         );
         await logseq.Editor.updateBlock(continuation.blockUuid, merged);
+        emitAssistantEvent({
+          type: "stream-final",
+          page: continuation.page,
+          entry: chatEntryFromText(String(continuation.blockUuid), merged),
+        });
       }
     }
     setSendState({
@@ -1239,7 +1223,6 @@ export async function continueGeneration(): Promise<void> {
       },
     });
     await refreshAnswerBlockRender();
-    scrollChatIntoView();
   } catch (err) {
     const aborted = signal.aborted;
     const stop = classifyStop(err, aborted);

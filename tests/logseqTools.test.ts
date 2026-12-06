@@ -327,6 +327,8 @@ describe("getWriteToolSpecs", () => {
       "move_block",
       "upsert_block_property",
       "create_drawing",
+      "read_drawing",
+      "edit_drawing",
     ]);
   });
 

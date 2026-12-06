@@ -8,7 +8,7 @@ import {
 } from "./outline";
 import { confirmActionWithSignal } from "./confirm";
 import { buildSkillPrompt, findSkill, listSkills } from "./skills";
-import { createDrawing } from "./draw";
+import { createDrawing, editDrawing, readDrawing } from "./draw";
 
 // Tool results are injected into the model context; the cap keeps a single
 // read from flooding it. Large enough for a full page section with answers.
@@ -1573,6 +1573,16 @@ export async function executeLogseqTool(
         );
       case "create_drawing":
         return stringify(await createDrawing(args.shapes));
+      case "read_drawing":
+        return stringify(await readDrawing(String(args.path ?? "")));
+      case "edit_drawing":
+        return stringify(
+          await editDrawing(String(args.path ?? ""), {
+            updates: args.updates,
+            additions: args.additions,
+            remove_ids: args.remove_ids,
+          })
+        );
       default:
         return `Unknown tool: ${name}`;
     }

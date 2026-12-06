@@ -11,6 +11,7 @@ An OpenAI-compatible AI agent inside [Logseq](https://logseq.com). Conversations
 
 ## Features
 
+- A standalone slide-out panel with a full chat: history, streaming and tool statuses; drag its edge to resize and the width is remembered
 - Streamed replies written into the session block in real time
 - Graph tools: page and block search, tasks by status, page and block reading, selected blocks, DSL/Datalog queries, journal pages, recent pages
 - Keyless web search: `web_search` and `fetch_page` via DuckDuckGo Lite
@@ -38,7 +39,7 @@ Then enable developer mode and choose `Plugins` → `Load unpacked plugin` → t
 
 1. `Settings` → `Plugin Settings` → `AI Assistant` → set **API base URL** (e.g. `http://localhost:1234/v1` for LM Studio)
 2. Reload the plugin and pick a **Default model**
-3. Open the right sidebar in Logseq and send your first message
+3. Click the robot icon in the toolbar — the assistant panel slides in from the right. Send your first message
 
 Any OpenAI-compatible server works: LM Studio, Ollama, OpenRouter, OpenAI and others. See [Configuration](docs/configuration.md) (in Russian) for examples and all settings.
 

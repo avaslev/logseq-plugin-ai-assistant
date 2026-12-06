@@ -3,8 +3,7 @@
 html,
 body,
 #app {
-  /* Full height so the confirmation modal (h-full form + fixed overlay)
-     can span the whole plugin iframe when it expands over the sidebar. */
+  /* The iframe is sized to the whole drawer, so the panel can use all of it. */
   height: 100%;
 }
 
@@ -13,6 +12,14 @@ body {
   background: transparent;
   pointer-events: none;
   overflow: hidden;
+}
+
+/* Tailwind v4 preflight no longer sets cursor: pointer on controls,
+   so restore it for everything clickable inside the panel. */
+button:not(:disabled),
+select,
+[role="button"] {
+  cursor: pointer;
 }
 
 .ai-assistant-input:focus {
@@ -30,5 +37,43 @@ body {
 .ai-assistant-model-select option {
   background-color: var(--ls-secondary-background-color, #1e1e1e);
   color: var(--ls-primary-text-color, #e5e7eb);
+}
+
+.ai-assistant-resize-handle::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  background: var(--ls-primary-accent-color, #6366f1);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.ai-assistant-resize-handle:hover::before,
+.ai-assistant-resize-handle:active::before {
+  opacity: 1;
+}
+
+.ai-assistant-mermaid svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+
+.ai-assistant-logseq-link {
+  cursor: pointer;
+  transition: color 120ms ease, text-decoration-color 120ms ease;
+}
+
+.ai-assistant-logseq-link:hover {
+  color: var(--ls-primary-accent-color, #6366f1);
+  text-decoration-color: var(--ls-primary-accent-color, #6366f1);
+}
+
+.ai-assistant-logseq-link:active {
+  color: var(--ls-primary-accent-color, #6366f1);
 }
 

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   ASSISTANT_MARKER,
+  chatEntriesFromTree,
+  chatEntryFromText,
   historyFromTree,
   markAssistantContent,
   sanitizeSessionSlug,
@@ -14,7 +16,7 @@ import {
   buildSystemPrompt,
 } from "../src/prompts/systemPrompt";
 import type { ChatMessage } from "../src/llm";
-import { THINKING_TEXT } from "../src/strings";
+import { THINKING_TEXT, TOOL_REPLY_TEXT } from "../src/strings";
 
 describe("sanitizeSessionSlug", () => {
   it("keeps letters, digits, spaces, dashes and underscores", () => {
@@ -471,5 +473,70 @@ describe("sentMessagesFromTree", () => {
   it("tolerates a malformed tree", () => {
     expect(sentMessagesFromTree(null as unknown as never[])).toEqual([]);
     expect(sentMessagesFromTree([{ content: null }])).toEqual([]);
+  });
+});
+
+describe("chatEntriesFromTree", () => {
+  it("returns user and assistant messages with UUIDs", () => {
+    const entries = chatEntriesFromTree([
+      { uuid: "u1", content: "hello", children: [] },
+      { uuid: "a1", content: "✦ hi", children: [] },
+    ]);
+    expect(entries).toEqual([
+      { uuid: "u1", role: "user", content: "hello" },
+      { uuid: "a1", role: "assistant", content: "hi" },
+    ]);
+  });
+
+  it("skips session metadata and transient statuses", () => {
+    const entries = chatEntriesFromTree([
+      { uuid: "meta", content: "AI Session\nmodel:: m\nstarted:: t" },
+      { uuid: "s1", content: THINKING_TEXT },
+      { uuid: "s2", content: "🔧 search_pages: query" },
+      { uuid: "u1", content: "question" },
+    ]);
+    expect(entries.map((entry) => entry.uuid)).toEqual(["u1"]);
+  });
+
+  it("keeps final service messages as system entries", () => {
+    const entries = chatEntriesFromTree([
+      { uuid: "e1", content: "⚠️ network down" },
+      { uuid: "e2", content: TOOL_REPLY_TEXT },
+      { uuid: "e3", content: "⏹ Stopped" },
+    ]);
+    expect(entries).toEqual([
+      { uuid: "e1", role: "system", content: "⚠️ network down" },
+      { uuid: "e2", role: "system", content: TOOL_REPLY_TEXT },
+      { uuid: "e3", role: "system", content: "⏹ Stopped" },
+    ]);
+  });
+
+  it("appends non-transient child blocks to the message", () => {
+    const entries = chatEntriesFromTree([
+      {
+        uuid: "u1",
+        content: "root",
+        children: [
+          { content: "child" },
+          { content: THINKING_TEXT },
+        ],
+      },
+    ]);
+    expect(entries[0].content).toBe("root\nchild");
+  });
+});
+
+describe("chatEntryFromText", () => {
+  it("strips the assistant marker", () => {
+    expect(chatEntryFromText("a1", `${ASSISTANT_MARKER}answer`)).toEqual({
+      uuid: "a1",
+      role: "assistant",
+      content: "answer",
+    });
+  });
+
+  it("marks errors and service texts as system messages", () => {
+    expect(chatEntryFromText("e1", "⚠️ failed").role).toBe("system");
+    expect(chatEntryFromText("e2", "⏹ Stopped").role).toBe("system");
   });
 });
