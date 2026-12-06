@@ -1,3 +1,10 @@
+# [0.14.0](https://github.com/avaslev/logseq-plugin-ai-assistant/compare/v0.13.0...v0.14.0) (2026-12-06)
+
+
+### Features
+
+* standalone chat drawer, rich chat rendering and drawing tools ([c21f3a6](https://github.com/avaslev/logseq-plugin-ai-assistant/commit/c21f3a635cfe44934416fce15d36046d3ab85b77))
+
 # [0.13.0](https://github.com/avaslev/logseq-plugin-ai-assistant/compare/v0.12.0...v0.13.0) (2026-11-23)
 
 
