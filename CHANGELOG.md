@@ -1,3 +1,10 @@
+# [0.15.0](https://github.com/avaslev/logseq-plugin-ai-assistant/compare/v0.14.0...v0.15.0) (2026-12-10)
+
+
+### Features
+
+* let get_block return the full block content verbatim ([eedae48](https://github.com/avaslev/logseq-plugin-ai-assistant/commit/eedae4898378b9769cdf7335305a05cd1e5ed153))
+
 # [0.14.0](https://github.com/avaslev/logseq-plugin-ai-assistant/compare/v0.13.0...v0.14.0) (2026-12-06)
 
 
