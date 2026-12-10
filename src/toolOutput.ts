@@ -4,6 +4,13 @@
 
 export const MAX_TOOL_OUTPUT_CHARS = 6000;
 
+export interface CompactOptions {
+  // Per-string limit; defaults to the tight 1000-char survey cut.
+  textLimit?: number;
+  // Whole-result ceiling; defaults to 6000 chars.
+  maxChars?: number;
+}
+
 interface Limits {
   text: number;
   items: number;
@@ -42,21 +49,26 @@ function compact(value: unknown, depth: number, limits: Limits): unknown {
   return value;
 }
 
-export function compactToolOutput(raw: string): string {
+export function compactToolOutput(
+  raw: string,
+  opts: CompactOptions = {}
+): string {
   if (!raw) return "";
+  const maxChars = Math.max(2000, opts.maxChars ?? MAX_TOOL_OUTPUT_CHARS);
+  const baseTextLimit = Math.max(1000, opts.textLimit ?? 1000);
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return truncateText(raw, MAX_TOOL_OUTPUT_CHARS);
+    return truncateText(raw, maxChars);
   }
 
   // Shrink the parts, not the serialized string: cutting JSON mid-token would
   // leave the model with an unparseable tool result.
-  const limits: Limits = { text: 1000, items: 30, keys: 40 };
+  const limits: Limits = { text: baseTextLimit, items: 30, keys: 40 };
   let text = JSON.stringify(compact(parsed, 0, limits));
   while (
-    text.length > MAX_TOOL_OUTPUT_CHARS &&
+    text.length > maxChars &&
     (limits.text > 80 || limits.items > 2 || limits.keys > 5)
   ) {
     limits.text = Math.max(80, Math.floor(limits.text / 2));

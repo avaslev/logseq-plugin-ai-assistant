@@ -536,6 +536,21 @@ function callSignature(call: ToolCall): string {
   return `${call.function.name}:${args}`;
 }
 
+// A targeted read the model explicitly wants verbatim (get_block full=true):
+// relax the output compactor for this one result instead of the default
+// 1000-char-per-string survey cut.
+function isFullReadCall(call: ToolCall): boolean {
+  if (call.function.name !== "get_block") return false;
+  try {
+    const args = JSON.parse(call.function.arguments || "{}") as {
+      full?: unknown;
+    };
+    return args.full === true;
+  } catch {
+    return false;
+  }
+}
+
 function noteRepeat(
   signature: string,
   counts: Map<string, number>,
@@ -612,7 +627,9 @@ export async function runToolLoop(
         }
       }
       opts.signal?.throwIfAborted();
-      const toolText = compactToolOutput(output);
+      const toolText = isFullReadCall(call)
+        ? compactToolOutput(output, { textLimit: 50000, maxChars: 60000 })
+        : compactToolOutput(output);
       opts.onEvent?.({
         type: "tool-end",
         call,

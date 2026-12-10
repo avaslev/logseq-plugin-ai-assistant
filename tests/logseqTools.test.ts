@@ -1888,7 +1888,6 @@ describe("get_block_subtree", () => {
     });
     expect(getBlock).toHaveBeenCalledWith("root", { includeChildren: true });
   });
-
   it("reports missing and empty blocks", async () => {
     mockLogseqEditor({
       getBlock: vi.fn().mockResolvedValue(null),
@@ -1896,5 +1895,91 @@ describe("get_block_subtree", () => {
     expect(JSON.parse(
       (await executeLogseqTool("get_block_subtree", '{"uuid":"nope"}')) as string
     )).toEqual({ error: 'Block "nope" not found' });
+  });
+});
+
+describe("get_block full read and content window", () => {
+  it("returns long content verbatim with full=true", async () => {
+    const long = "x".repeat(5000);
+    mockLogseqEditor({
+      getBlock: vi
+        .fn()
+        .mockResolvedValue({ uuid: "u1", content: long, children: [] }),
+    });
+    const result = JSON.parse(
+      (await executeLogseqTool(
+        "get_block",
+        '{"uuid":"u1","full":true}'
+      )) as string
+    );
+    expect(result.content).toHaveLength(5000);
+    expect(result.contentHint).toBeUndefined();
+  });
+
+  it("hints at full=true when long content goes out uncut", async () => {
+    const long = "y".repeat(3000);
+    mockLogseqEditor({
+      getBlock: vi
+        .fn()
+        .mockResolvedValue({ uuid: "u2", content: long, children: [] }),
+    });
+    const result = JSON.parse(
+      (await executeLogseqTool("get_block", '{"uuid":"u2"}')) as string
+    );
+    expect(result.content).toBe(long);
+    expect(result.contentHint).toContain("full=true");
+  });
+
+  it("pages through content with content_offset/content_limit", async () => {
+    const content = "a".repeat(3000);
+    mockLogseqEditor({
+      getBlock: vi
+        .fn()
+        .mockResolvedValue({ uuid: "u3", content, children: [] }),
+    });
+    const result = JSON.parse(
+      (await executeLogseqTool(
+        "get_block",
+        '{"uuid":"u3","content_offset":1000,"content_limit":800}'
+      )) as string
+    );
+    expect(result.content).toHaveLength(800);
+    expect(result.contentLength).toBe(3000);
+    expect(result.contentOffset).toBe(1000);
+    expect(result.contentNextOffset).toBe(1800);
+    expect(result.contentTruncated).toBe(true);
+  });
+
+  it("caps full reads at the content ceiling and points to the next chunk", async () => {
+    const content = "b".repeat(60000);
+    mockLogseqEditor({
+      getBlock: vi
+        .fn()
+        .mockResolvedValue({ uuid: "u4", content, children: [] }),
+    });
+    const result = JSON.parse(
+      (await executeLogseqTool(
+        "get_block",
+        '{"uuid":"u4","full":true}'
+      )) as string
+    );
+    expect(result.content).toHaveLength(50000);
+    expect(result.contentLength).toBe(60000);
+    expect(result.contentNextOffset).toBe(50000);
+    expect(result.contentHint).toContain("content_offset");
+  });
+
+  it("keeps short content untouched and hint-free", async () => {
+    mockLogseqEditor({
+      getBlock: vi
+        .fn()
+        .mockResolvedValue({ uuid: "u5", content: "short", children: [] }),
+    });
+    const result = JSON.parse(
+      (await executeLogseqTool("get_block", '{"uuid":"u5"}')) as string
+    );
+    expect(result.content).toBe("short");
+    expect(result.contentHint).toBeUndefined();
+    expect(result.contentLength).toBeUndefined();
   });
 });

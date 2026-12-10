@@ -77,7 +77,7 @@ export function getLogseqToolSpecs(): ToolSpec[] {
       function: {
         name: "get_block",
         description:
-          "Read a block by uuid with its direct children (childBlocks with depth and parentUuid) — use it for ((uuid)) references. outline=true returns the whole subtree as an indented outline with blockRefs (same line order maps to uuids) to read an entire section at once.",
+          "Read a block by uuid with its direct children (childBlocks with depth and parentUuid) — use it for ((uuid)) references. outline=true returns the whole subtree as an indented outline with blockRefs (same line order maps to uuids) to read an entire section at once. Results cut strings at 1000 chars by default: pass full=true to get the entire content verbatim (long transcriptions, documents), or content_offset/content_limit to read a huge block in char-range chunks (the response carries contentLength/contentNextOffset for paging).",
         parameters: {
           type: "object",
           properties: {
@@ -86,6 +86,19 @@ export function getLogseqToolSpecs(): ToolSpec[] {
               type: "boolean",
               description:
                 "true to return the entire subtree as an indented outline instead of a block with childBlocks",
+            },
+            full: {
+              type: "boolean",
+              description:
+                "true to return the full content verbatim instead of the 1000-char cut",
+            },
+            content_offset: {
+              type: "number",
+              description: "Char offset into the block content, for chunked reads",
+            },
+            content_limit: {
+              type: "number",
+              description: "Max chars of content to return, for chunked reads",
             },
           },
           required: ["uuid"],

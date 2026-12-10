@@ -16,6 +16,13 @@ const MAX_TOOL_OUTPUT = 12000;
 // Long strings are shortened stepwise before the output is cut, so tool
 // results stay valid JSON and list items are not silently dropped.
 const TRUNCATE_STRING_CAPS = [2000, 500, 150];
+// get_block full=true is an explicit verbatim read: raise both the result cap
+// and the root-content slice. The downstream compactor is relaxed for such
+// calls too (see isFullReadCall in llm.ts).
+const FULL_RESULT_CHARS = 60000;
+const FULL_CONTENT_CHARS = 50000;
+// The default per-string cut applied downstream by compactToolOutput.
+const COMPACT_TEXT_LIMIT = 1000;
 const PAGE_BLOCKS_LIMIT = 200;
 const MAX_SEARCH_RESULTS = 15;
 const SEARCH_CACHE_TTL_MS = 15_000;
@@ -280,16 +287,16 @@ function shrinkStrings(value: unknown, cap: number): unknown {
   return value;
 }
 
-function truncate(data: unknown): string {
+function truncate(data: unknown, maxChars: number = MAX_TOOL_OUTPUT): string {
   const json = JSON.stringify(data);
-  if (json.length <= MAX_TOOL_OUTPUT) return json;
+  if (json.length <= maxChars) return json;
   for (const cap of TRUNCATE_STRING_CAPS) {
     const shrunk = JSON.stringify(shrinkStrings(data, cap));
-    if (shrunk.length <= MAX_TOOL_OUTPUT) return shrunk;
+    if (shrunk.length <= maxChars) return shrunk;
   }
   return JSON.stringify(
     shrinkStrings(data, TRUNCATE_STRING_CAPS[TRUNCATE_STRING_CAPS.length - 1])
-  ).slice(0, MAX_TOOL_OUTPUT);
+  ).slice(0, maxChars);
 }
 
 async function fetchAllPageNames(): Promise<{
@@ -814,7 +821,58 @@ async function getPageTool(
   }
 }
 
-async function getBlockTool(uuid: string, outline = false): Promise<unknown> {
+interface ContentWindow {
+  offset?: number;
+  limit?: number;
+}
+
+// Slice the root block content on demand: either an explicit char window
+// (content_offset/content_limit) or the full-read ceiling.
+function applyContentWindow(
+  content: string,
+  window: ContentWindow,
+  full: boolean
+): Record<string, unknown> {
+  const total = content.length;
+  const maxChars = full ? FULL_CONTENT_CHARS : total;
+  const rawOffset = window.offset ?? 0;
+  const offset = Number.isFinite(rawOffset)
+    ? Math.max(0, Math.min(Math.floor(rawOffset), total))
+    : 0;
+  const rawLimit = window.limit;
+  const limit =
+    rawLimit != null && Number.isFinite(rawLimit)
+      ? Math.max(1, Math.floor(rawLimit))
+      : maxChars - offset;
+  const end = Math.min(offset + limit, total);
+  const sliced = content.slice(offset, end);
+  const windowed = window.offset != null || window.limit != null;
+  const fields: Record<string, unknown> = {};
+
+  if (windowed || sliced.length < total) {
+    fields.content = sliced;
+    fields.contentLength = total;
+    fields.contentOffset = offset;
+    if (sliced.length < total) fields.contentTruncated = true;
+    if (end < total) fields.contentNextOffset = end;
+    if (full && !windowed) {
+      fields.contentHint =
+        "content exceeded the full-read ceiling; pass content_offset (and content_limit) to read the rest in chunks";
+    }
+    return fields;
+  }
+
+  if (!full && total > COMPACT_TEXT_LIMIT) {
+    fields.contentHint = `content is ${total} chars; tool results cut strings at ${COMPACT_TEXT_LIMIT} chars — call again with full=true to read it entirely, or use content_offset/content_limit to page through it`;
+  }
+  return fields;
+}
+
+async function getBlockTool(
+  uuid: string,
+  outline = false,
+  options: ContentWindow & { full?: boolean } = {}
+): Promise<unknown> {
   const block = await logseq.Editor.getBlock(uuid, {
     includeChildren: true,
   });
@@ -824,7 +882,16 @@ async function getBlockTool(uuid: string, outline = false): Promise<unknown> {
   const flat = flattenBlocks([root], 100);
   const [top, ...childBlocks] = flat;
   if (!top) return { error: "Empty block" };
-  return { ...top, childBlocks };
+  const contentFields = applyContentWindow(
+    String(top.content ?? ""),
+    { offset: options.offset, limit: options.limit },
+    options.full === true
+  );
+  return {
+    ...top,
+    ...contentFields,
+    childBlocks,
+  };
 }
 
 // Whole-section view of a block: everything nested under it rendered as an
@@ -1405,8 +1472,8 @@ async function withCurrentPage(
   return fn(page);
 }
 
-function stringify(data: unknown): string {
-  return truncate(data);
+function stringify(data: unknown, maxChars?: number): string {
+  return truncate(data, maxChars);
 }
 
 // Returns the raw skill prompt (not JSON) so long instructions survive.
@@ -1467,13 +1534,21 @@ export async function executeLogseqTool(
           )
         );
       case "get_block":
-      case "get_block_subtree":
+      case "get_block_subtree": {
+        const full = Boolean(args.full);
         return stringify(
           await getBlockTool(
             String(args.uuid ?? ""),
-            name === "get_block_subtree" ? true : Boolean(args.outline)
-          )
+            name === "get_block_subtree" ? true : Boolean(args.outline),
+            {
+              full,
+              offset: args.content_offset == null ? undefined : Number(args.content_offset),
+              limit: args.content_limit == null ? undefined : Number(args.content_limit),
+            }
+          ),
+          full ? FULL_RESULT_CHARS : undefined
         );
+      }
       case "get_selected_blocks":
         return stringify(await getSelectedBlocksTool());
       case "query_blocks":

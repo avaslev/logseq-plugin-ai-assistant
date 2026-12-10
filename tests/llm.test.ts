@@ -778,6 +778,53 @@ describe("runToolLoop", () => {
     expect(() => JSON.parse(toolMessage.content!)).not.toThrow();
   });
 
+  it("keeps a get_block full=true read verbatim", async () => {
+    const content = "z".repeat(5000);
+    const raw = JSON.stringify({ uuid: "u1", content });
+    const loop = await runToolLoop({
+      messages: [{ role: "user", content: "read the block" }],
+      tools: [],
+      send: async () => ({
+        content: "",
+        toolCalls: [
+          {
+            id: "c1",
+            type: "function",
+            function: {
+              name: "get_block",
+              arguments: '{"uuid":"u1","full":true}',
+            },
+          },
+        ],
+      }),
+      execTool: async () => raw,
+    });
+    const toolMessage = loop.messages.find((m) => m.role === "tool")!;
+    expect(JSON.parse(toolMessage.content!)).toEqual({ uuid: "u1", content });
+    expect(toolMessage.content).not.toContain("truncated");
+  });
+
+  it("still compacts a get_block call without full=true", async () => {
+    const raw = JSON.stringify({ uuid: "u1", content: "z".repeat(5000) });
+    const loop = await runToolLoop({
+      messages: [{ role: "user", content: "read the block" }],
+      tools: [],
+      send: async () => ({
+        content: "",
+        toolCalls: [
+          {
+            id: "c1",
+            type: "function",
+            function: { name: "get_block", arguments: '{"uuid":"u1"}' },
+          },
+        ],
+      }),
+      execTool: async () => raw,
+    });
+    const toolMessage = loop.messages.find((m) => m.role === "tool")!;
+    expect(toolMessage.content).toContain("truncated");
+  });
+
   it("detects repeated tool calls and forces a final answer", async () => {
     const events: ToolLoopEvent[] = [];
     const execTool = vi.fn(async () => "same result");
