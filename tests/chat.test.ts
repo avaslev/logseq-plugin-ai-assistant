@@ -300,7 +300,8 @@ describe("executeSlashCommand", () => {
     expect(chatCompletionMock).toHaveBeenCalledTimes(1);
     expect(logseqMock.Editor.removeBlock).toHaveBeenCalledWith("u1");
     expect(logseqMock.Editor.removeBlock).toHaveBeenCalledWith("a1");
-    expect(logseqMock.Editor.removeBlock).toHaveBeenCalledWith("status");
+    // No temporary status block is written to the graph any more.
+    expect(logseqMock.Editor.removeBlock).toHaveBeenCalledTimes(2);
     const appended = logseqMock.Editor.appendBlockInPage.mock.calls.map(
       (call) => call[1]
     );
@@ -311,7 +312,7 @@ describe("executeSlashCommand", () => {
     syncCurrentSession(null);
   });
 
-  it("keeps the history and marks the status block when compression fails", async () => {
+  it("keeps the history and writes nothing to the graph when compression fails", async () => {
     syncCurrentSession("ai_assistant/20261105_fail");
     logseqMock.Editor.getPageBlocksTree.mockResolvedValue([
       { uuid: "u1", content: "вопрос", children: [] },
@@ -322,10 +323,8 @@ describe("executeSlashCommand", () => {
     await executeSlashCommand("compress", "model-x");
 
     expect(logseqMock.Editor.removeBlock).not.toHaveBeenCalled();
-    expect(logseqMock.Editor.updateBlock).toHaveBeenCalledWith(
-      "status",
-      "⚠️ api down"
-    );
+    expect(logseqMock.Editor.appendBlockInPage).not.toHaveBeenCalled();
+    expect(logseqMock.Editor.updateBlock).not.toHaveBeenCalled();
     syncCurrentSession(null);
   });
 });
@@ -422,10 +421,14 @@ describe("send state and retry (F15)", () => {
     const state = getSendState();
     expect(state.phase).toBe("idle");
     expect(state.failedMessage).toBeNull();
-    expect(logseqMock.Editor.updateBlock).toHaveBeenCalledWith(
-      "thinking",
-      expect.stringContaining("⏹")
-    );
+    // Cancelling leaves the graph untouched: no status block, no partial text.
+    expect(logseqMock.Editor.updateBlock).not.toHaveBeenCalled();
+    expect(
+      logseqMock.Editor.appendBlockInPage.mock.calls.some((call) => {
+        const text = String(call[1]);
+        return text.includes("⏹") || text.startsWith("✦");
+      })
+    ).toBe(false);
   });
 
   it("reports estimated token usage after a successful send", async () => {
@@ -571,14 +574,17 @@ describe("empty reply fallback (tool-aware)", () => {
 
     await sendMessage("заполни страницу", "m");
 
-    expect(logseqMock.Editor.updateBlock).toHaveBeenCalledWith(
-      "thinking",
-      expect.stringContaining("completed with tools")
+    // An empty reply is shown in the panel only; the graph keeps just the
+    // user's message.
+    expect(logseqMock.Editor.updateBlock).not.toHaveBeenCalled();
+    const assistantWrites = logseqMock.Editor.appendBlockInPage.mock.calls.map(
+      (call) => String(call[1])
     );
-    expect(logseqMock.Editor.updateBlock).not.toHaveBeenCalledWith(
-      "thinking",
-      "(empty reply)"
-    );
+    expect(assistantWrites).toEqual(["заполни страницу"]);
+    const activity = getSendState().activity;
+    expect(activity?.requests).toBe(2);
+    expect(activity?.tools).toBe(1);
+    expect(activity?.endedAt).not.toBeNull();
   });
 
   it("keeps (empty reply) when no tools were used", async () => {
@@ -590,10 +596,12 @@ describe("empty reply fallback (tool-aware)", () => {
 
     await sendMessage("молчаливый вопрос", "m");
 
-    expect(logseqMock.Editor.updateBlock).toHaveBeenCalledWith(
-      "thinking",
-      "(empty reply)"
+    expect(logseqMock.Editor.updateBlock).not.toHaveBeenCalled();
+    const assistantWrites = logseqMock.Editor.appendBlockInPage.mock.calls.map(
+      (call) => String(call[1])
     );
+    expect(assistantWrites).toEqual(["молчаливый вопрос"]);
+    expect(getSendState().activity?.tools).toBe(0);
   });
 
   it("normalizes a reasoning-only reply into one block", async () => {
@@ -605,10 +613,10 @@ describe("empty reply fallback (tool-aware)", () => {
 
     await sendMessage("ответь списком", "m");
 
-    expect(logseqMock.Editor.updateBlock).toHaveBeenCalledWith(
-      "thinking",
-      "✦ a\n• b"
+    const appended = logseqMock.Editor.appendBlockInPage.mock.calls.map(
+      (call) => String(call[1])
     );
+    expect(appended.at(-1)).toBe("✦ a\n• b");
   });
 });
 
@@ -692,7 +700,7 @@ describe("agent progress status", () => {
     ).toBe("");
   });
 
-  it("shows the LLM turn and the running tool in the answer block", async () => {
+  it("tracks LLM turns and tool calls in the panel activity, not the graph", async () => {
     chatCompletionMock
       .mockResolvedValueOnce({
         content: "",
@@ -709,21 +717,27 @@ describe("agent progress status", () => {
 
     await sendMessage("где я?", "m");
 
-    const writes = logseqMock.Editor.updateBlock.mock.calls.map(
-      (call) => call[1] as string
-    );
-    expect(writes).toContain("💭 Request 1 → m");
-    expect(writes).toContain("🔧 get_current_page");
-    expect(writes.some((text) => text.startsWith("↩️ get_current_page: ok"))).toBe(
-      true
-    );
-    expect(writes.some((text) => text.startsWith("💭 Request 2 → m"))).toBe(
-      true
+    const activity = getSendState().activity;
+    expect(activity?.requests).toBe(2);
+    expect(activity?.tools).toBe(1);
+    expect(activity?.endedAt).not.toBeNull();
+    const requests = activity?.entries.filter((entry) => entry.kind === "request");
+    expect(requests).toHaveLength(2);
+    const tool = activity?.entries.find((entry) => entry.kind === "tool");
+    expect(tool?.label).toBe("get_current_page");
+    expect(tool?.ok).toBe(true);
+    expect(tool?.outputLength).toBeGreaterThanOrEqual(0);
+    // The answer is appended as one block; the technical trace never reaches
+    // the graph.
+    const writes = logseqMock.Editor.appendBlockInPage.mock.calls.map(
+      (call) => String(call[1])
     );
     expect(writes.at(-1)).toContain("Итог");
+    expect(writes.some((text) => /💭|🔧|↩️/.test(text))).toBe(false);
+    expect(logseqMock.Editor.updateBlock).not.toHaveBeenCalled();
   });
 
-  it("shows a pending confirmation while the tool waits", async () => {
+  it("shows a pending confirmation in the activity trace", async () => {
     chatCompletionMock
       .mockResolvedValueOnce({
         content: "",
@@ -750,11 +764,17 @@ describe("agent progress status", () => {
       unsubscribe();
     }
 
-    const writes = logseqMock.Editor.updateBlock.mock.calls.map(
-      (call) => call[1] as string
+    const activity = getSendState().activity;
+    expect(
+      activity?.entries.some((entry) =>
+        entry.label.includes("Waiting for confirmation: Create page?")
+      )
+    ).toBe(true);
+    const writes = logseqMock.Editor.appendBlockInPage.mock.calls.map(
+      (call) => String(call[1])
     );
-    expect(writes).toContain("⏳ Confirm: Create page?");
     expect(writes.at(-1)).toContain("Готово");
+    expect(writes.some((text) => text.includes("⏳"))).toBe(false);
   });
 });
 
@@ -888,11 +908,11 @@ describe("tool presets and context budget", () => {
         (message) => message.content === "первый вопрос"
       )
     ).toBe(false);
-    const statuses = logseqMock.Editor.updateBlock.mock.calls.map(
-      (call) => call[1] as string
-    );
+    const activity = getSendState().activity;
     expect(
-      statuses.some((text) => text.includes("Context overflow, retrying"))
+      activity?.entries.some((entry) =>
+        entry.label.includes("Context overflow, retrying")
+      )
     ).toBe(true);
     expect(getSendState().phase).toBe("idle");
   });

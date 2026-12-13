@@ -25,12 +25,22 @@ import {
 import { emitAssistantEvent } from "./events";
 import { SESSION_NAMESPACE } from "./constants";
 import {
+  addActivityNotice,
+  beginRequest,
+  beginTool,
+  createActivity,
+  finishActivity,
+  finishTool,
+  setActivityPage,
+  setActivityStatus,
+  type ActivityState,
+} from "./activity";
+import {
   ASSISTANT_INFO_PREFIX,
   CANCELLED_TEXT,
   COMPRESSING_TEXT,
   EMPTY_REPLY_TEXT,
   ERROR_PREFIX,
-  THINKING_TEXT,
   TOOL_REPLY_TEXT,
 } from "./strings";
 import { confirmAction, onConfirmRequest } from "./confirm";
@@ -77,7 +87,9 @@ export { SESSION_NAMESPACE };
 
 const MAX_HISTORY_BLOCKS_FALLBACK = 30;
 const CONTEXT_RETRY_ATTEMPTS = 3;
-const THINKING_UPDATE_INTERVAL_MS = 1000;
+// The panel is updated at most once a second while the answer streams; the
+// graph is not touched until the final reply is ready.
+const STREAM_UPDATE_INTERVAL_MS = 1000;
 const TOOL_ARG_PREVIEW_FIELDS = [
   "query",
   "url",
@@ -123,10 +135,6 @@ export function describeToolCall(call: ToolCall): string {
   }
   const json = JSON.stringify(args);
   return json && json !== "{}" ? previewText(json) : "";
-}
-
-function formatChars(length: number): string {
-  return length < 1000 ? String(length) : `${(length / 1000).toFixed(1)}k`;
 }
 
 function pad2(n: number): string {
@@ -188,6 +196,9 @@ export interface SendState {
   // Set when the provider stopped at the output token limit, so the UI can
   // offer to continue the same reply (F25).
   continuation: Continuation | null;
+  // Live per-turn trace (requests, tools, durations). Panel-only: it is never
+  // written into the graph and disappears on reload.
+  activity: ActivityState | null;
 }
 
 let sendState: SendState = {
@@ -196,6 +207,7 @@ let sendState: SendState = {
   failed: null,
   failedMessage: null,
   continuation: null,
+  activity: null,
 };
 const sendStateListeners = new Set<(state: SendState) => void>();
 
@@ -219,6 +231,7 @@ export function clearFailedSend(): void {
     failed: null,
     failedMessage: null,
     continuation: null,
+    activity: null,
   });
 }
 
@@ -462,21 +475,15 @@ async function compressSession(model: string): Promise<void> {
   abortController = controller;
   const signal = controller.signal;
 
-  let statusUuid: string | null = null;
   try {
-    const status = await logseq.Editor.appendBlockInPage(
-      pageName,
-      COMPRESSING_TEXT
-    );
-    statusUuid = status ? String((status as { uuid?: unknown }).uuid ?? "") : null;
-    if (statusUuid) {
-      emitAssistantEvent({
-        type: "stream",
-        page: pageName,
-        uuid: statusUuid,
-        text: COMPRESSING_TEXT,
-      });
-    }
+    // The progress note lives in the panel only; the graph should not get a
+    // temporary status block that a reader could see mid-flight.
+    emitAssistantEvent({
+      type: "stream",
+      page: pageName,
+      uuid: "compress",
+      text: COMPRESSING_TEXT,
+    });
 
     const tree =
       ((await logseq.Editor.getPageBlocksTree(
@@ -484,7 +491,12 @@ async function compressSession(model: string): Promise<void> {
       )) as unknown as HistoryNode[]) ?? [];
     const history = historyFromTree(tree, 1_000_000);
     if (history.length === 0) {
-      if (statusUuid) await logseq.Editor.removeBlock(statusUuid);
+      emitAssistantEvent({
+        type: "stream",
+        page: pageName,
+        uuid: "compress",
+        text: "",
+      });
       emitAssistantEvent({ type: "history-changed", page: pageName });
       assistantInfo("Nothing to compress: the session has no messages");
       return;
@@ -515,19 +527,12 @@ async function compressSession(model: string): Promise<void> {
     let removed = 0;
     for (const node of tree) {
       const uuid = String(node.uuid ?? "");
-      if (!uuid || uuid === metaUuid || uuid === statusUuid) continue;
+      if (!uuid || uuid === metaUuid) continue;
       try {
         await logseq.Editor.removeBlock(uuid);
         removed++;
       } catch {
         // already gone; keep going
-      }
-    }
-    if (statusUuid) {
-      try {
-        await logseq.Editor.removeBlock(statusUuid);
-      } catch {
-        // already gone
       }
     }
 
@@ -536,25 +541,28 @@ async function compressSession(model: string): Promise<void> {
       markAssistantContent(summary)
     );
     await refreshAnswerBlockRender();
+    emitAssistantEvent({
+      type: "stream",
+      page: pageName,
+      uuid: "compress",
+      text: "",
+    });
     emitAssistantEvent({ type: "history-changed", page: pageName });
     assistantInfo(`Session compressed: ${removed} blocks → 1 summary block`);
   } catch (err) {
     const aborted = signal.aborted;
     const stop = classifyStop(err, aborted);
-    if (statusUuid) {
-      try {
-        await logseq.Editor.updateBlock(statusUuid, stop.text);
-        emitAssistantEvent({
-          type: "stream-final",
-          page: pageName,
-          entry: chatEntryFromText(statusUuid, stop.text),
-        });
-      } catch {
-        // status block disappeared; skip the mark
-      }
-    }
+    // Nothing technical is written to the graph: show the failure in the panel
+    // for this turn only.
+    emitAssistantEvent({
+      type: "stream-final",
+      page: pageName,
+      entry: chatEntryFromText(
+        `${pageName}#compress-${Date.now()}`,
+        stop.text
+      ),
+    });
     await refreshAnswerBlockRender();
-    emitAssistantEvent({ type: "history-changed", page: pageName });
     if (!aborted) {
       assistantInfo(`Compression failed: ${stop.text}`);
     }
@@ -721,15 +729,23 @@ export async function sendMessage(
   const controller = new AbortController();
   abortController = controller;
   const signal = controller.signal;
-  let thinkingBlock: { uuid: string } | null = null;
-  let blockMissing = false;
   let activePage: string | null = null;
   let unsubscribeConfirm: (() => void) | null = null;
+  let activity = createActivity(model);
+  // Some OpenAI-compatible servers omit tool-call ids. The same call object is
+  // passed to tool-start and tool-end, so remember the generated id per call.
+  const toolEntryIds = new WeakMap<ToolCall, string>();
+  let toolSeq = 0;
+  const publishActivity = (next: ActivityState): void => {
+    activity = next;
+    setSendState({ activity });
+  };
   setSendState({
     phase: "running",
     failed: null,
     failedMessage: null,
     continuation: null,
+    activity,
   });
 
   try {
@@ -739,6 +755,7 @@ export async function sendMessage(
       signal.throwIfAborted();
     }
     activePage = page;
+    publishActivity(setActivityPage(activity, page));
 
     const userBlock = await logseq.Editor.appendBlockInPage(page, content);
     emitAssistantEvent({
@@ -750,16 +767,6 @@ export async function sendMessage(
         content,
       },
     });
-
-    thinkingBlock = await logseq.Editor.appendBlockInPage(page, THINKING_TEXT);
-    if (thinkingBlock) {
-      emitAssistantEvent({
-        type: "stream",
-        page,
-        uuid: String(thinkingBlock.uuid),
-        text: THINKING_TEXT,
-      });
-    }
 
     const settings = getSettings();
     let tree: HistoryNode[] = [];
@@ -859,50 +866,40 @@ export async function sendMessage(
     let lastUpdate = 0;
     let contentAccum = "";
     let lastToolStatus = "";
-    const updateAnswerBlock = (): void => {
-      if (!thinkingBlock || blockMissing) return;
+    const emitStream = (text: string): void => {
+      emitAssistantEvent({
+        type: "stream",
+        page,
+        uuid: "stream",
+        text,
+      });
+    };
+
+    // Streaming goes to the panel only. The graph receives the final answer
+    // as one block at the end of the turn.
+    const updateStreaming = (): void => {
       const now = Date.now();
-      if (now - lastUpdate < THINKING_UPDATE_INTERVAL_MS) return;
+      if (now - lastUpdate < STREAM_UPDATE_INTERVAL_MS) return;
       lastUpdate = now;
       const normalized = toSingleBlockContent(contentAccum);
       if (!normalized) return;
-      emitAssistantEvent({
-        type: "stream",
-        page,
-        uuid: String(thinkingBlock.uuid),
-        text: normalized,
-      });
-      void logseq.Editor.updateBlock(thinkingBlock.uuid, normalized).catch(
-        () => {
-          blockMissing = true;
-          console.warn(
-            "[ai-assistant] answer block was removed; the reply will be written as a new block"
-          );
-        }
-      );
+      emitStream(normalized);
     };
 
     const setStatus = (text: string): void => {
-      if (!thinkingBlock || blockMissing) return;
-      lastUpdate = 0;
-      emitAssistantEvent({
-        type: "stream",
-        page,
-        uuid: String(thinkingBlock.uuid),
-        text,
-      });
-      void logseq.Editor.updateBlock(thinkingBlock.uuid, text).catch(() => {
-        blockMissing = true;
-        console.warn(
-          "[ai-assistant] answer block was removed; the reply will be written as a new block"
-        );
-      });
+      publishActivity(setActivityStatus(activity, text));
+    };
+
+    const pushNotice = (text: string): void => {
+      publishActivity(addActivityNotice(activity, text));
     };
 
     unsubscribeConfirm = onConfirmRequest((request) => {
-      setStatus(
-        request ? `⏳ Confirm: ${request.title}` : lastToolStatus || THINKING_TEXT
-      );
+      if (request) {
+        pushNotice(`Waiting for confirmation: ${request.title}`);
+      } else {
+        setStatus(lastToolStatus || "Thinking…");
+      }
     });
 
     const sendWithRetry = async (
@@ -926,7 +923,7 @@ export async function sendMessage(
             signal,
             onDelta: (text) => {
               contentAccum = text;
-              updateAnswerBlock();
+              updateStreaming();
             },
           });
           if (result.usage?.promptTokens) {
@@ -944,7 +941,8 @@ export async function sendMessage(
               contextRetries += 1;
               current = shrunk;
               contentAccum = "";
-              setStatus("💭 Context overflow, retrying with less history…");
+              emitStream("");
+              pushNotice("Context overflow, retrying with less history…");
               continue;
             }
           }
@@ -954,10 +952,10 @@ export async function sendMessage(
               : !(err instanceof Error && err.name === "AbortError");
           if (!transient || transientRetried) throw err;
           transientRetried = true;
-          setStatus(
+          pushNotice(
             err instanceof LlmError && err.status > 0
-              ? `💭 Retrying (HTTP ${err.status})…`
-              : "💭 Retrying (network)…"
+              ? `Retrying (HTTP ${err.status})…`
+              : "Retrying (network)…"
           );
           await abortableDelay(1500, signal);
         }
@@ -975,34 +973,49 @@ export async function sendMessage(
       onEvent: (event) => {
         if (event.type === "request") {
           contentAccum = "";
-          setStatus(
-            event.wrapUp
-              ? `💭 Wrap-up → ${model}`
-              : `💭 Request ${event.iteration} → ${model}`
+          emitStream("");
+          publishActivity(
+            beginRequest(activity, {
+              iteration: event.iteration,
+              maxIterations: event.maxIterations,
+              wrapUp: event.wrapUp,
+            })
           );
           return;
         }
         if (event.type === "repeat") {
-          setStatus(`🔁 Loop detected: ${event.signature}`);
+          pushNotice(`Loop detected: ${event.signature}`);
           return;
         }
         if (event.type === "stall") {
-          setStatus(
-            `⏸ No progress (${event.rounds}/${STALL_ROUND_LIMIT})`
+          pushNotice(
+            `No progress (${event.rounds}/${STALL_ROUND_LIMIT})`
           );
           return;
         }
         const name = event.call.function.name;
         if (event.type === "tool-start") {
           const summary = describeToolCall(event.call);
-          lastToolStatus = `🔧 ${name}${summary ? `: ${summary}` : ""}`;
-          setStatus(lastToolStatus);
+          lastToolStatus = `${name}${summary ? `: ${summary}` : ""}`;
+          const entryId = event.call.id || `tool-${++toolSeq}`;
+          toolEntryIds.set(event.call, entryId);
+          publishActivity(
+            beginTool(
+              activity,
+              entryId,
+              name,
+              summary
+            )
+          );
           return;
         }
-        setStatus(
-          `↩️ ${name}: ${event.ok ? "ok" : "failed"} · ${formatChars(
-            event.outputLength
-          )}`
+        const entryId = toolEntryIds.get(event.call) ?? event.call.id;
+        if (!entryId) return;
+        publishActivity(
+          finishTool(activity, entryId, {
+            ok: event.ok,
+            outputLength: event.outputLength,
+          })
         );
       },
     });
@@ -1022,55 +1035,30 @@ export async function sendMessage(
           loop.usage?.completionTokens || estimateTokens(loop.content),
       },
     });
+    publishActivity(finishActivity(activity));
     if (!replyText) {
-      if (thinkingBlock && !blockMissing) {
-        const emptyText = loop.messages.some((message) => message.role === "tool")
-          ? TOOL_REPLY_TEXT
-          : EMPTY_REPLY_TEXT;
-        try {
-          await logseq.Editor.updateBlock(thinkingBlock.uuid, emptyText);
-        } catch {
-          // answer block disappeared; nothing meaningful to write
-        }
-        emitAssistantEvent({
-          type: "stream-final",
-          page,
-          entry: chatEntryFromText(String(thinkingBlock.uuid), emptyText),
-        });
-      }
+      const emptyText = loop.messages.some((message) => message.role === "tool")
+        ? TOOL_REPLY_TEXT
+        : EMPTY_REPLY_TEXT;
+      // Nothing is written to the graph for an empty reply; the panel shows an
+      // ephemeral system entry so the turn does not look stuck.
+      emitAssistantEvent({
+        type: "stream-final",
+        page,
+        entry: chatEntryFromText(`${page}#empty-${Date.now()}`, emptyText),
+      });
       await refreshAnswerBlockRender();
       return;
     }
 
-    let wrote = false;
-    let replyBlockUuid: string | null = null;
-    if (thinkingBlock && !blockMissing) {
-      try {
-        const existing = await logseq.Editor.getBlock(thinkingBlock.uuid);
-        if (existing) {
-          await logseq.Editor.updateBlock(thinkingBlock.uuid, replyText);
-          wrote = true;
-          replyBlockUuid = thinkingBlock.uuid;
-        }
-      } catch {
-        wrote = false;
-      }
-    }
-    if (!wrote) {
-      console.warn(
-        "[ai-assistant] answer block is unavailable; writing the reply as a new block"
-      );
-      const appended = await logseq.Editor.appendBlockInPage(page, replyText);
-      replyBlockUuid = appended?.uuid ?? null;
-    }
+    const appended = await logseq.Editor.appendBlockInPage(page, replyText);
+    const replyBlockUuid = appended?.uuid ?? null;
     if (loop.finishReason === "length" && replyBlockUuid) {
       setSendState({
         continuation: { page, blockUuid: replyBlockUuid, model },
       });
     }
-    const finalUuid =
-      replyBlockUuid ??
-      (thinkingBlock ? String(thinkingBlock.uuid) : `${page}#reply-${Date.now()}`);
+    const finalUuid = replyBlockUuid ?? `${page}#reply-${Date.now()}`;
     emitAssistantEvent({
       type: "stream-final",
       page,
@@ -1080,19 +1068,18 @@ export async function sendMessage(
   } catch (err) {
     const aborted = signal.aborted;
     const stop = classifyStop(err, aborted);
-    if (thinkingBlock && !blockMissing) {
-      try {
-        await logseq.Editor.updateBlock(thinkingBlock.uuid, stop.text);
-        if (activePage) {
-          emitAssistantEvent({
-            type: "stream-final",
-            page: activePage,
-            entry: chatEntryFromText(String(thinkingBlock.uuid), stop.text),
-          });
-        }
-      } catch {
-        // answer block disappeared; skip the status mark
-      }
+    publishActivity(finishActivity(activity));
+    // The graph stays clean on failure: render the stop notice in the panel
+    // only (it disappears on reload).
+    if (activePage) {
+      emitAssistantEvent({
+        type: "stream-final",
+        page: activePage,
+        entry: chatEntryFromText(
+          `${activePage}#stop-${Date.now()}`,
+          stop.text
+        ),
+      });
     }
     await refreshAnswerBlockRender();
     if (!aborted) {

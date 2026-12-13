@@ -29,8 +29,10 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
   let index = 0;
   let match: RegExpExecArray | null;
 
-  INLINE_PATTERN.lastIndex = 0;
-  while ((match = INLINE_PATTERN.exec(text)) !== null) {
+  // Each call gets its own regex: rendering emphasis recurses into
+  // renderInline, and a shared `lastIndex` would make the outer loop restart.
+  const pattern = new RegExp(INLINE_PATTERN.source, INLINE_PATTERN.flags);
+  while ((match = pattern.exec(text)) !== null) {
     if (match.index > last) nodes.push(text.slice(last, match.index));
     const token = match[0];
     const key = `${keyPrefix}-${index++}`;
@@ -51,14 +53,24 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
       (token.startsWith("**") && token.endsWith("**")) ||
       (token.startsWith("__") && token.endsWith("__"))
     ) {
-      nodes.push(<strong key={key}>{token.slice(2, -2)}</strong>);
+      // Recurse: a wiki link wrapped in bold (`**[[Page]]**`) must still
+      // become a link instead of plain text.
+      nodes.push(
+        <strong key={key}>
+          {renderInline(token.slice(2, -2), `${key}-b`)}
+        </strong>
+      );
     } else if (token.startsWith("~~") && token.endsWith("~~")) {
-      nodes.push(<del key={key}>{token.slice(2, -2)}</del>);
+      nodes.push(
+        <del key={key}>{renderInline(token.slice(2, -2), `${key}-s`)}</del>
+      );
     } else if (
       (token.startsWith("*") && token.endsWith("*")) ||
       (token.startsWith("_") && token.endsWith("_"))
     ) {
-      nodes.push(<em key={key}>{token.slice(1, -1)}</em>);
+      nodes.push(
+        <em key={key}>{renderInline(token.slice(1, -1), `${key}-i`)}</em>
+      );
     } else if (token.startsWith("[[")) {
       // Logseq wiki link: [[Page Name]] or [[Page Name|alias]]. Clicking it
       // opens the page in Logseq's main view, like a regular [[link]] does.

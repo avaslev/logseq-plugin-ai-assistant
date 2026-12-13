@@ -108,4 +108,48 @@ describe("RichText", () => {
     expect(html).not.toContain('class="ai-assistant-logseq-link"');
     expect(html).toContain("[[unclosed link");
   });
+
+  it("renders a wiki link wrapped in bold", () => {
+    const html = renderToStaticMarkup(
+      <RichText text={"Я изучил **[[project/p2611 деперсонализация]]**."} />
+    );
+    expect(html).toContain("<strong>");
+    expect(html).toContain('class="ai-assistant-logseq-link"');
+    expect(html).toContain(">project/p2611 деперсонализация</a>");
+    expect(html).not.toContain("[[");
+  });
+
+  it("renders a wiki link wrapped in italic and strikethrough", () => {
+    const italic = renderToStaticMarkup(
+      <RichText text={"*[[ИИ и образование]]*"} />
+    );
+    expect(italic).toContain("<em>");
+    expect(italic).toContain('class="ai-assistant-logseq-link"');
+    expect(italic).not.toContain("[[");
+    const struck = renderToStaticMarkup(
+      <RichText text={"~~[[Устаревшая страница]]~~"} />
+    );
+    expect(struck).toContain("<del>");
+    expect(struck).toContain('class="ai-assistant-logseq-link"');
+    expect(struck).not.toContain("[[");
+  });
+
+  it("renders aliases inside emphasis", () => {
+    const html = renderToStaticMarkup(
+      <RichText text={"**[[Very Long Page Name|short alias]]** и *[[Другая]]*"} />
+    );
+    expect(html).toContain(">short alias</a>");
+    expect(html).toContain(">Другая</a>");
+    expect(html).not.toContain("Very Long Page Name");
+    expect(html.match(/ai-assistant-logseq-link/g)?.length).toBe(2);
+  });
+
+  it("renders a wiki link inside a table cell", () => {
+    const html = renderToStaticMarkup(
+      <RichText text={"| Page |\n| --- |\n| **[[ОФЗ]]** |"} />
+    );
+    expect(html).toContain("<table");
+    expect(html).toContain('class="ai-assistant-logseq-link"');
+    expect(html).not.toContain("[[");
+  });
 });

@@ -11,8 +11,8 @@ An OpenAI-compatible AI agent inside [Logseq](https://logseq.com). Conversations
 
 ## Features
 
-- A standalone slide-out panel with a full chat: history, streaming and tool statuses; drag its edge to resize and the width is remembered
-- Streamed replies written into the session block in real time
+- A standalone slide-out panel with a full chat: history, streaming and a collapsible activity trace (requests, tools, durations); drag its edge to resize and the width is remembered
+- Streamed replies in the panel; only the finished answer is written into the graph
 - Graph tools: page and block search, tasks by status, page and block reading, selected blocks, DSL/Datalog queries, journal pages, recent pages
 - Keyless web search: `web_search` and `fetch_page` via DuckDuckGo Lite
 - Optional write tools for the open page: insert, update, remove and move blocks, set properties, create pages with confirmation

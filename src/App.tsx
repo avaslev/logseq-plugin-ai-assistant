@@ -47,6 +47,7 @@ import {
 } from "./settings";
 import { onAssistantEvent, type AssistantEvent } from "./events";
 import type { ChatEntry } from "./format";
+import type { ActivityState } from "./activity";
 import {
   formatSessionDate,
   formatSessionTitle,
@@ -122,6 +123,9 @@ function App() {
   );
   const [continuation, setContinuation] = useState<SendState["continuation"]>(
     () => getSendState().continuation
+  );
+  const [activity, setActivity] = useState<ActivityState | null>(
+    () => getSendState().activity
   );
   // F18: skills as dynamic slash commands
   const [skills, setSkills] = useState<SlashCommand[]>([]);
@@ -206,6 +210,7 @@ function App() {
         setUsage(state.usage);
         setFailedMessage(state.failedMessage);
         setContinuation(state.continuation);
+        setActivity(state.activity);
         if (state.phase !== "running") setStreaming(null);
       }),
     []
@@ -234,7 +239,9 @@ function App() {
         }
         case "stream": {
           if (event.page !== sessionPageRef.current) return;
-          setStreaming({ uuid: event.uuid, text: event.text });
+          setStreaming(
+            event.text ? { uuid: event.uuid, text: event.text } : null
+          );
           break;
         }
         case "stream-final": {
@@ -835,6 +842,9 @@ function App() {
         loading={loadingHistory}
         sessionPage={sessionPage}
         scrollSignal={scrollSignal}
+        activity={
+          activity && activity.page === sessionPage ? activity : null
+        }
       />
 
       <form

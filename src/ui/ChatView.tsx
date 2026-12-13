@@ -1,6 +1,8 @@
 import React, { useEffect, useRef } from "react";
+import type { ActivityState } from "../activity";
 import type { ChatEntry } from "../format";
 import { isTransientStatus } from "../format";
+import { ActivityBlock } from "./ActivityBlock";
 import { RichText } from "./RichText";
 
 export interface StreamingEntry {
@@ -16,6 +18,8 @@ interface ChatViewProps {
   sessionPage: string | null;
   // Incremented when the user starts a new turn; forces the view to the bottom.
   scrollSignal: number;
+  // Panel-only trace of the current turn; null for historical messages.
+  activity: ActivityState | null;
 }
 
 export function ChatView({
@@ -25,6 +29,7 @@ export function ChatView({
   loading,
   sessionPage,
   scrollSignal,
+  activity,
 }: ChatViewProps) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
@@ -63,7 +68,7 @@ export function ChatView({
 
   useEffect(() => {
     if (stickToBottomRef.current) requestAnimationFrame(scrollToBottom);
-  }, [messages, streaming, running]);
+  }, [messages, streaming, running, activity]);
 
   if (loading) {
     return (
@@ -122,6 +127,16 @@ export function ChatView({
   const streamingText = streaming?.text?.trim() ?? "";
   const streamingIsStatus =
     streaming !== null && isTransientStatus(streamingText);
+  // Keep the activity card above the answer of the current turn: split the
+  // history after the last user message.
+  const lastUserIndex = messages.reduce(
+    (last, message, index) => (message.role === "user" ? index : last),
+    -1
+  );
+  const beforeActivity =
+    lastUserIndex >= 0 ? messages.slice(0, lastUserIndex + 1) : messages;
+  const afterActivity =
+    lastUserIndex >= 0 ? messages.slice(lastUserIndex + 1) : [];
 
   return (
     <div
@@ -131,11 +146,17 @@ export function ChatView({
       }}
       className="flex-1 space-y-3 overflow-y-auto px-3 py-3 min-h-0"
     >
-      {messages.map((message) => (
+      {beforeActivity.map((message) => (
         <MessageRow key={message.uuid} message={message} />
       ))}
 
-      {streaming ? (
+      {activity ? <ActivityBlock activity={activity} /> : null}
+
+      {afterActivity.map((message) => (
+        <MessageRow key={message.uuid} message={message} />
+      ))}
+
+      {streamingText ? (
         streamingIsStatus ? (
           <div
             className="flex items-center gap-2 px-1 text-xs"
@@ -159,7 +180,7 @@ export function ChatView({
                 color: "var(--ls-primary-text-color, #e5e7eb)",
               }}
             >
-              <RichText text={streamingText || "…"} />
+              <RichText text={streamingText} />
               <span
                 className="ml-0.5 inline-block h-3.5 w-1 animate-pulse align-text-bottom"
                 style={{
@@ -169,7 +190,7 @@ export function ChatView({
             </div>
           </div>
         )
-      ) : running ? (
+      ) : running && !activity ? (
         <div
           className="flex items-center gap-2 px-1 text-xs"
           style={{ color: "var(--ls-secondary-text-color, #9ca3af)" }}
