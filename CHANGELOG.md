@@ -1,3 +1,10 @@
+# [0.16.0](https://github.com/avaslev/logseq-plugin-ai-assistant/compare/v0.15.0...v0.16.0) (2026-12-13)
+
+
+### Features
+
+* show tool activity in the panel and write only the final answer to the graph ([38e0803](https://github.com/avaslev/logseq-plugin-ai-assistant/commit/38e08034123abccd924e97c4e9bdd390d667ce2c))
+
 # [0.15.0](https://github.com/avaslev/logseq-plugin-ai-assistant/compare/v0.14.0...v0.15.0) (2026-12-10)
 
 
