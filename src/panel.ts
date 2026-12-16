@@ -1,4 +1,5 @@
 import "@logseq/libs";
+import { syncThemeVars } from "./theme";
 
 // Standalone right-hand drawer for the assistant. The plugin UI is an iframe
 // owned by Logseq: we position it on the right edge, slide it with a CSS
@@ -255,6 +256,9 @@ export function setFrameTransform(transform: string, animate: boolean): void {
 }
 
 export function preparePanelFrame(): PanelRect {
+  // Refresh theme variables when the panel opens in case the theme changed
+  // while the iframe was hidden.
+  syncThemeVars();
   const rect = applyPanelGeometry({ animateInset: true });
   setFrameTransform("translateX(100%)", false);
   try {
