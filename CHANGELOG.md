@@ -1,3 +1,10 @@
+## [0.16.2](https://github.com/avaslev/logseq-plugin-ai-assistant/compare/v0.16.1...v0.16.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* sync Logseq theme variables into the panel iframe ([63d15b3](https://github.com/avaslev/logseq-plugin-ai-assistant/commit/63d15b3157a423beb2ea78e215cb83104967a71d))
+
 ## [0.16.1](https://github.com/avaslev/logseq-plugin-ai-assistant/compare/v0.16.0...v0.16.1) (2026-12-16)
 
 
