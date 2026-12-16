@@ -1,3 +1,10 @@
+## [0.16.1](https://github.com/avaslev/logseq-plugin-ai-assistant/compare/v0.16.0...v0.16.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* allow running a skill slash command without extra text ([392cb17](https://github.com/avaslev/logseq-plugin-ai-assistant/commit/392cb17b9d204f0883501fd6e7f339ccd433e0f9))
+
 # [0.16.0](https://github.com/avaslev/logseq-plugin-ai-assistant/compare/v0.15.0...v0.16.0) (2026-12-13)
 
 
