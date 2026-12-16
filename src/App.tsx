@@ -462,15 +462,9 @@ function App() {
         return;
       }
       if (cmd.extra) {
-        // Skill invocation (F18): the rest of the line is the user request.
+        // Skill invocation (F18): optional text after the command is the user's
+        // request. A skill may be self-contained, so `/name` alone is allowed.
         const rest = fullText.slice(1 + cmd.name.length).trim();
-        if (!rest) {
-          void logseq.UI.showMsg(
-            `AI assistant: type a request after /${cmd.name}`,
-            "warning"
-          );
-          return;
-        }
         try {
           const skill = await findSkill(cmd.name);
           if (!skill) {
@@ -480,7 +474,8 @@ function App() {
             );
             return;
           }
-          await runMessage(rest, fullText, skill);
+          const message = rest || `Run the /${cmd.name} skill.`;
+          await runMessage(message, fullText, skill);
         } catch (err) {
           void logseq.UI.showMsg(
             `AI assistant: ${err instanceof Error ? err.message : String(err)}`,
