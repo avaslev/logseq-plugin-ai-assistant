@@ -21,6 +21,9 @@ const logseqMock = vi.hoisted(() => ({
   },
   App: {
     clearRightSidebarBlocks: vi.fn(),
+    pushState: vi.fn(),
+    replaceState: vi.fn(),
+    onRouteChanged: vi.fn(),
   },
   settings: {},
 }));
@@ -71,6 +74,11 @@ beforeEach(() => {
   vi.clearAllMocks();
   logseqMock.Editor.getPageBlocksTree.mockResolvedValue([]);
   logseqMock.Editor.getCurrentPage.mockResolvedValue(null);
+  logseqMock.Editor.deletePage.mockResolvedValue(undefined);
+  logseqMock.App.replaceState.mockReset();
+  logseqMock.App.pushState.mockReset();
+  logseqMock.App.onRouteChanged.mockReset();
+  logseqMock.App.onRouteChanged.mockImplementation(() => () => {});
 });
 
 describe("persistSessionModel", () => {
@@ -828,6 +836,92 @@ describe("/remove confirmation (F17)", () => {
       "ai_assistant/20261106_ok"
     );
     expect(getCurrentSessionPage()).toBeNull();
+    unsubscribe();
+    syncCurrentSession(null);
+  });
+
+  it("restores the open page when Logseq redirects to home during removal", async () => {
+    const unsubscribe = onConfirmRequest(() => resolveConfirm(true));
+    const offRoute = vi.fn();
+    let routeCb: (() => void) | null = null;
+    let currentPage: { name: string } | null = { name: "Project" };
+
+    syncCurrentSession("ai_assistant/20261106_restore");
+    logseqMock.Editor.getCurrentPage.mockImplementation(async () => currentPage);
+    logseqMock.Editor.getPage.mockResolvedValue(null);
+    logseqMock.App.onRouteChanged.mockImplementation((cb: () => void) => {
+      routeCb = cb;
+      return offRoute;
+    });
+    logseqMock.Editor.deletePage.mockImplementation(async () => {
+      // Logseq navigates to home before completing the deletion.
+      currentPage = null;
+      routeCb?.();
+    });
+    logseqMock.App.replaceState.mockImplementation(() => {
+      currentPage = { name: "Project" };
+    });
+
+    await executeSlashCommand("remove", "m");
+
+    expect(logseqMock.Editor.deletePage).toHaveBeenCalledWith(
+      "ai_assistant/20261106_restore"
+    );
+    expect(logseqMock.App.replaceState).toHaveBeenCalledWith("page", {
+      name: "Project",
+    });
+    expect(offRoute).toHaveBeenCalled();
+    unsubscribe();
+    syncCurrentSession(null);
+  });
+
+  it("restores the open page even when the redirect leaves no current page", async () => {
+    const unsubscribe = onConfirmRequest(() => resolveConfirm(true));
+    // Older builds may not emit onRouteChanged; null after delete must not
+    // skip the restore.
+    logseqMock.App.onRouteChanged.mockImplementation(
+      (() => undefined) as unknown as () => () => void
+    );
+    let currentPage: { name: string } | null = { name: "Roadmap" };
+    let readingAfterDelete = false;
+
+    syncCurrentSession("ai_assistant/20261106_null");
+    logseqMock.Editor.getPage.mockResolvedValue(null);
+    logseqMock.Editor.getCurrentPage.mockImplementation(async () => {
+      return readingAfterDelete ? currentPage : { name: "Roadmap" };
+    });
+    logseqMock.Editor.deletePage.mockImplementation(async () => {
+      readingAfterDelete = true;
+      currentPage = null;
+    });
+    logseqMock.App.replaceState.mockImplementation(() => {
+      currentPage = { name: "Roadmap" };
+    });
+
+    await executeSlashCommand("remove", "m");
+
+    expect(logseqMock.App.replaceState).toHaveBeenCalledWith("page", {
+      name: "Roadmap",
+    });
+    unsubscribe();
+    syncCurrentSession(null);
+  });
+
+  it("does not restore when the deleted session page was open in the main view", async () => {
+    const unsubscribe = onConfirmRequest(() => resolveConfirm(true));
+    syncCurrentSession("ai_assistant/20261106_open");
+    logseqMock.Editor.getCurrentPage.mockResolvedValue({
+      name: "ai_assistant/20261106_open",
+    });
+    logseqMock.Editor.getPage.mockResolvedValue(null);
+
+    await executeSlashCommand("remove", "m");
+
+    expect(logseqMock.Editor.deletePage).toHaveBeenCalledWith(
+      "ai_assistant/20261106_open"
+    );
+    expect(logseqMock.App.onRouteChanged).not.toHaveBeenCalled();
+    expect(logseqMock.App.replaceState).not.toHaveBeenCalled();
     unsubscribe();
     syncCurrentSession(null);
   });

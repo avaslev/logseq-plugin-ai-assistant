@@ -383,6 +383,48 @@ async function getOpenPageName(): Promise<string | null> {
   }
 }
 
+interface RestoreOpenPageState {
+  stopped: boolean;
+  busy: boolean;
+  didRestore: boolean;
+  lastAttemptAt: number;
+}
+
+// Editor.deletePage asks Logseq to route to the home page even when the
+// deleted page was not open in the main view. Put the page the user was
+// actually working on back in the main view.
+async function restoreOpenPage(
+  openPageName: string,
+  state: RestoreOpenPageState
+): Promise<void> {
+  if (state.stopped || state.busy) return;
+  if (state.lastAttemptAt && Date.now() - state.lastAttemptAt < 250) return;
+  state.busy = true;
+  try {
+    let nowOpen: string | null = null;
+    try {
+      nowOpen = await getOpenPageName();
+    } catch {
+      nowOpen = null;
+    }
+    if (nowOpen && nowOpen.toLowerCase() === openPageName.toLowerCase()) return;
+    state.lastAttemptAt = Date.now();
+    state.didRestore = true;
+    try {
+      console.info(
+        `[ai-assistant] /remove: Logseq redirected the main view to "${
+          nowOpen ?? "home"
+        }", restoring "${openPageName}"`
+      );
+      logseq.App.replaceState("page", { name: openPageName });
+    } catch {
+      // navigation restore is cosmetic
+    }
+  } finally {
+    state.busy = false;
+  }
+}
+
 async function removeSession(): Promise<void> {
   const pageName = currentSessionPage;
   if (!pageName) {
@@ -390,6 +432,9 @@ async function removeSession(): Promise<void> {
     return;
   }
   const openPageName = await getOpenPageName();
+  const shouldRestoreOpenPage =
+    !!openPageName &&
+    openPageName.toLowerCase() !== pageName.toLowerCase();
 
   const confirmed = await confirmAction({
     title: "Delete this session?",
@@ -403,57 +448,85 @@ async function removeSession(): Promise<void> {
     return;
   }
 
-  console.info(`[ai-assistant] /remove: deleting page ${pageName}`);
-  try {
-    await logseq.Editor.deletePage(pageName);
-  } catch (err) {
-    console.warn("[ai-assistant] /remove: deletePage failed:", err);
-    assistantInfo(
-      `Failed to remove the session: ${err instanceof Error ? err.message : String(err)}`
-    );
-    return;
-  }
-
-  // Some Logseq builds keep the deleted page in the entity cache for a while,
-  // so a lookup right after deletion is informational only.
-  await new Promise((resolve) => setTimeout(resolve, 250));
-  try {
-    if (await logseq.Editor.getPage(pageName)) {
-      console.warn(
-        `[ai-assistant] /remove: page ${pageName} is still visible after deletePage (stale cache or refused deletion)`
-      );
+  const restoreState: RestoreOpenPageState = {
+    stopped: false,
+    busy: false,
+    didRestore: false,
+    lastAttemptAt: 0,
+  };
+  let offRoute: (() => void) | null = null;
+  if (shouldRestoreOpenPage && openPageName) {
+    try {
+      const subscribe = logseq.App.onRouteChanged;
+      if (typeof subscribe === "function") {
+        const off = subscribe(() => {
+          if (restoreState.stopped) return;
+          void restoreOpenPage(openPageName, restoreState);
+        });
+        if (typeof off === "function") offRoute = off;
+      }
+    } catch {
+      // route hook is optional on older Logseq builds
     }
-  } catch {
-    // lookup failed — assume the page is gone
   }
 
-  // Logseq (md graphs) redirects the main view to the home page before deleting
-  // ANY page via Editor.deletePage, even one that only lived in the right
-  // sidebar. Restore the page the user had open so they can keep working on it.
-  const wasOpenSessionPage =
-    openPageName?.toLowerCase() === pageName.toLowerCase();
-  if (openPageName && !wasOpenSessionPage) {
-    // The redirect may land during or right after the deletion, so re-check
-    // a few times before giving up.
-    for (let attempt = 0; attempt < 6; attempt++) {
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      let nowOpen: string | null = null;
-      try {
-        nowOpen = await getOpenPageName();
-      } catch {
-        break;
-      }
-      if (!nowOpen) continue;
-      if (nowOpen.toLowerCase() === openPageName.toLowerCase()) break;
-      try {
-        console.info(
-          `[ai-assistant] /remove: Logseq redirected the main view to "${nowOpen}", restoring "${openPageName}"`
+  try {
+    console.info(`[ai-assistant] /remove: deleting page ${pageName}`);
+    try {
+      await logseq.Editor.deletePage(pageName);
+    } catch (err) {
+      console.warn("[ai-assistant] /remove: deletePage failed:", err);
+      assistantInfo(
+        `Failed to remove the session: ${err instanceof Error ? err.message : String(err)}`
+      );
+      return;
+    }
+
+    if (shouldRestoreOpenPage && openPageName) {
+      // The redirect may land during or right after deletePage resolves.
+      // Check a few times; onRouteChanged also triggers an immediate restore.
+      for (let attempt = 0; attempt < 8; attempt++) {
+        if (restoreState.stopped) break;
+        await new Promise((resolve) =>
+          setTimeout(resolve, attempt === 0 ? 100 : 150)
         );
-        logseq.App.replaceState("page", { name: openPageName });
-      } catch {
-        // navigation restore is cosmetic
+        let nowOpen: string | null = null;
+        try {
+          nowOpen = await getOpenPageName();
+        } catch {
+          nowOpen = null;
+        }
+        if (
+          nowOpen &&
+          nowOpen.toLowerCase() === openPageName.toLowerCase()
+        ) {
+          if (restoreState.didRestore) break;
+          continue;
+        }
+        await restoreOpenPage(openPageName, restoreState);
       }
-      break;
+    }
+
+    // Some Logseq builds keep the deleted page in the entity cache for a while,
+    // so a lookup right after deletion is informational only.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    try {
+      if (await logseq.Editor.getPage(pageName)) {
+        console.warn(
+          `[ai-assistant] /remove: page ${pageName} is still visible after deletePage (stale cache or refused deletion)`
+        );
+      }
+    } catch {
+      // lookup failed — assume the page is gone
+    }
+  } finally {
+    restoreState.stopped = true;
+    if (offRoute) {
+      try {
+        offRoute();
+      } catch {
+        // hook is already gone
+      }
     }
   }
 
