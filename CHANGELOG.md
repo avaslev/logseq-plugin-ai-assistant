@@ -1,3 +1,10 @@
+## [0.16.3](https://github.com/avaslev/logseq-plugin-ai-assistant/compare/v0.16.2...v0.16.3) (2026-12-25)
+
+
+### Bug Fixes
+
+* keep the open page after /remove deletes a session via the API ([a106160](https://github.com/avaslev/logseq-plugin-ai-assistant/commit/a106160c194f224201baf2f2f7a8a40bc24eaf2d))
+
 ## [0.16.2](https://github.com/avaslev/logseq-plugin-ai-assistant/compare/v0.16.1...v0.16.2) (2026-12-16)
 
 
